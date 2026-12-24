@@ -2,44 +2,53 @@
 
 **Date: 2026-12-24**
 
-**Source**: [claude.ai](https://claude.ai/share/88a38dbb-3142-45d0-accd-85c7087f35f8)
+**Source**: [claude.ai]()
 
-I can give you the DaVinci Resolve removal now, but **I don't know your hardware yet**, so I can't safely say which drivers are unnecessary. Removing the wrong one can leave you without graphics, Wi-Fi or a bootable system.
-
-⚠️ This script **permanently deletes your Resolve projects and settings**. Export any projects you want to keep first.
+Yes. This script detects your GPU and finds drivers for hardware you don't have. By default it **only reports**, and nothing is removed until you run it with `--apply`.
 
 ```bash
-cat > ~/remove-resolve.sh << 'EOF'
+cat > ~/arch-clean.sh << 'EOF'
 #!/usr/bin/env bash
-read -rp "Delete DaVinci Resolve and ALL its projects? (yes/no) " ans
-[[ $ans == yes ]] || exit 1
+gpu=$(lspci -nn | grep -E '\[03[0-9a-f]{2}\]')
+if ! grep -qE '\[(10de|1002|8086):' <<< "$gpu"; then
+  echo "No NVIDIA/AMD/Intel GPU detected, stopping."; exit 1
+fi
+echo "Detected GPU(s):"; echo "$gpu"
 
-# Remove the package, if installed through pacman/AUR
-for p in davinci-resolve davinci-resolve-studio; do
-  pacman -Qq "$p" &>/dev/null && sudo pacman -Rns "$p"
+pkgs=()
+grep -q '\[10de:' <<< "$gpu" || pkgs+=(nvidia nvidia-dkms nvidia-open nvidia-open-dkms
+  nvidia-lts nvidia-utils lib32-nvidia-utils nvidia-settings opencl-nvidia cuda
+  libva-nvidia-driver vulkan-nouveau xf86-video-nouveau)
+grep -q '\[1002:' <<< "$gpu" || pkgs+=(xf86-video-amdgpu xf86-video-ati
+  vulkan-radeon lib32-vulkan-radeon rocm-opencl-runtime)
+grep -q '\[8086:' <<< "$gpu" || pkgs+=(xf86-video-intel intel-media-driver
+  libva-intel-driver vulkan-intel lib32-vulkan-intel intel-compute-runtime)
+
+found=()
+for p in "${pkgs[@]}"; do
+  pacman -Qq 2>/dev/null | grep -qx "$p" && found+=("$p")
 done
 
-# Leftovers, including installs from Blackmagic's own installer
-sudo rm -rf /opt/resolve /var/BlackmagicDesign
-sudo rm -f /usr/share/applications/*blackmagic* /usr/share/applications/*DaVinci*
-sudo rm -f /usr/lib/udev/rules.d/*blackmagic* /etc/udev/rules.d/*blackmagic*
-rm -rf ~/.local/share/DaVinciResolve ~/"DaVinci Resolve Media"
-rm -f ~/.local/share/applications/*blackmagic* ~/.local/share/applications/*DaVinci*
+echo; echo "Drivers for absent GPUs: ${found[*]:-none}"
+echo "Orphans:"; pacman -Qtdq || echo none
+
+[[ $1 == --apply ]] || { echo; echo "Report only. Use --apply to remove."; exit; }
+
+# One at a time, so you can refuse any of them
+for p in "${found[@]}"; do sudo pacman -Rns "$p"; done
+mapfile -t orphans < <(pacman -Qtdq)
+(( ${#orphans[@]} )) && sudo pacman -Rns "${orphans[@]}"
 df -h /
 EOF
-bash ~/remove-resolve.sh
+bash ~/arch-clean.sh
 ```
 
-For the drivers and tools, run this. It only reads information and deletes nothing:
+Check the report, then run:
 
 ```bash
-{
-  echo "== HARDWARE =="; lspci -k; lsusb
-  echo "== GPU/DRIVER PACKAGES =="; pacman -Qq | grep -Ei 'nvidia|amd|intel|vulkan|opencl|rocm|cuda|xf86|firmware|dkms'
-  echo "== KERNELS =="; pacman -Qq | grep -E '^linux'
-  echo "== LARGEST PACKAGES =="
-  LC_ALL=C pacman -Qi | awk '/^Name/{n=$3} /^Installed Size/{print $4$5, n}' | sort -rh | head -40
-} > ~/system-report.txt
+bash ~/arch-clean.sh --apply
 ```
 
-Paste the contents of `~/system-report.txt` here (skim it first). I'll then tell you what's safe to remove, why, and give you one script for it. Also mention what you use this machine for, such as Android/Flutter development, VMs, security tools or gaming.
+Read each pacman list before pressing `y`. If you use an external GPU, plug it in first so it gets detected. If pacman says a package is required by another, leave it installed.
+
+The script doesn't touch firmware, kernels or apps, because hardware detection can't tell what you need there. It also won't remove Resolve, so use the earlier script for that.
